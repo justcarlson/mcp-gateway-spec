@@ -12,6 +12,11 @@ All notable changes to this spec and its checker. The format follows [Keep a Cha
 - Sources S67 and S68. Checklist items for SEC-7 and SEC-8.
 - [profiles/executor.md](profiles/executor.md): a Google Workspace remote MCP servers section with the static `is_agentic` OAuth client, drafts-only Gmail, vendor waivers, and Model Armor block and elicitation handling for unattended callers.
 
+### Changed
+
+- The upstream tracking workflow runs weekly (Mondays) instead of daily. Dependabot checks GitHub Actions monthly.
+- CI runs on pull requests and manual dispatch only, and adds a `ci-ok` job that fails unless every other job passed.
+
 ### Upstream
 
 - No change.
