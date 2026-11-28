@@ -3,7 +3,7 @@
 When upstream MCP publishes a new revision, an agent updates this repo. CI finds the release and opens an issue. A GitHub webhook starts a [T3 Code](https://t3.codes) task. The task runs an agent in a new worktree, and the agent follows this file.
 
 ```text
-track-upstream.yml (daily)
+track-upstream.yml (weekly)
   -> issue "Track MCP <rev>", label mcp-upstream
   -> GitHub webhook: issues / labeled
   -> T3 Code webhook task (signature, filters, dedupe)
