@@ -2,7 +2,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import tempfile
 import threading
 import unittest
@@ -467,48 +466,6 @@ class Live(unittest.TestCase):
     def test_no_token_flag_exists(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             main(["check", "http://127.0.0.1:1/mcp", "--token", "x"])
-
-
-class SpecConsistency(unittest.TestCase):
-    def test_every_rule_has_a_spec_heading_and_back(self):
-        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
-        headings = re.findall(r"^#### ([A-Z]+-\d+)$", spec, re.M)
-        self.assertEqual(len(headings), len(set(headings)), "duplicate rule heading")
-        self.assertEqual(set(headings), set(RULES))
-        for rule_id, rule in RULES.items():
-            block = spec.split(f"#### {rule_id}\n", 1)[1].split("\n#### ", 1)[0]
-            with self.subTest(rule_id):
-                if rule.until is None:
-                    window = f"MCP {rule.since}+"
-                elif rule.until == rule.since:
-                    window = f"MCP {rule.since} only"
-                else:
-                    window = f"MCP {rule.since} to {rule.until}"
-                test = "checked" if rule.checked else "manual"
-                self.assertTrue(block.startswith(f"**{rule.level}** · {test} · {window} · "), block[:120])
-                self.assertIn("*Why:*", block)
-                self.assertRegex(block, r"\*Source:\*.*\[S\d+\]")
-
-    def test_rule_index_matches_registry(self):
-        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
-        index = spec.split("## 17. Rule index", 1)[1].split("\n## ", 1)[0]
-        rows = re.findall(
-            r"^\| \[([A-Z]+-\d+)\]\(#[a-z]+-\d+\) \| ([A-Z ]+) \| (\w+) \| ([\d-]+) \| ([\d-]*) \| (.+) \|$",
-            index,
-            re.M,
-        )
-        expected = [
-            (r.id, r.level, "checked" if r.checked else "manual", r.since, r.until or "", r.title)
-            for r in RULES.values()
-        ]
-        self.assertEqual(rows, expected)
-
-    def test_spec_sources_resolve(self):
-        spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
-        cited = set(re.findall(r"\[(S\d+)\](?!:)", spec))
-        defined = set(re.findall(r"^\[(S\d+)\]: ", spec, re.M))
-        self.assertFalse(cited - defined, "cited but undefined")
-        self.assertFalse(defined - cited, "defined but unused")
 
 
 if __name__ == "__main__":

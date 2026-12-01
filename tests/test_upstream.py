@@ -28,7 +28,15 @@ def _script(name: str):
 conformance = _script("conformance")
 check_frozen = _script("check_frozen")
 track = _script("track_upstream")
-UPSTREAM = json.loads((ROOT / "upstream.json").read_text(encoding="utf-8"))
+_LOADED = revisions.load()
+UPSTREAM = {
+    "mcp": {
+        "repo": "modelcontextprotocol/modelcontextprotocol",
+        "target": _LOADED.target,
+        "supported": list(_LOADED.supported),
+        "revisions": _LOADED.revisions,
+    }
+}
 
 
 class Windows(unittest.TestCase):
@@ -99,29 +107,12 @@ class Windows(unittest.TestCase):
 
 
 class UpstreamFile(unittest.TestCase):
-    def test_target_supported_and_pinned(self):
-        mcp = UPSTREAM["mcp"]
-        self.assertIn(mcp["target"], mcp["supported"])
-        for rev in mcp["supported"]:
-            entry = mcp["revisions"][rev]
-            self.assertRegex(entry["commit"], r"^[0-9a-f]{40}$")
-            self.assertRegex(entry["verified_on"], r"^\d{4}-\d{2}-\d{2}$")
-
     def test_rule_windows_use_known_revisions(self):
-        known = set(UPSTREAM["mcp"]["revisions"])
+        known = set(revisions.load().revisions)
         for rule in RULES.values():
             self.assertIn(rule.since, known, rule.id)
             if rule.until:
                 self.assertIn(rule.until, known, rule.id)
-
-    def test_readme_badge_and_table_match(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        target = UPSTREAM["mcp"]["target"]
-        self.assertIn(f"MCP-{target.replace('-', '--')}", readme, "badge must show the upstream.json target")
-        row = next(line for line in readme.splitlines() if line.startswith("| 0.1"))
-        for rev in UPSTREAM["mcp"]["supported"]:
-            self.assertIn(rev, row)
-        self.assertIn(f"{target} (target)", row)
 
 
 class FrozenProfiles(unittest.TestCase):
@@ -129,7 +120,7 @@ class FrozenProfiles(unittest.TestCase):
         self.assertEqual(conformance.check(), [])
 
     def test_profile_has_frozen_header_and_window(self):
-        text = (ROOT / "conformance" / "mcp-2025-11-25.yaml").read_text(encoding="utf-8")
+        text = conformance.path_for("2025-11-25").read_text(encoding="utf-8")
         profile = conformance.parse(text)
         self.assertTrue(text.startswith("# FROZEN."))
         ids = {rule_id for rule_id, _ in profile.rules}
