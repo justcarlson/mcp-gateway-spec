@@ -43,13 +43,10 @@ Do not write that a product "conforms". Conformance belongs to a specific view, 
 ## Checker changes
 
 - Python 3.12 or later, standard library only.
-- Run the tests and linters before you push:
+- Run the whole gate before you push. CI runs the same recipe (`uv` and `just` pinned in `.github/workflows/ci.yml`):
 
   ```sh
-  PYTHONPATH=src python3 -m unittest discover -s tests
-  python3 scripts/lint_fixtures.py
-  python3 scripts/conformance.py --check
-  uvx ruff check src tests scripts && uvx ruff format --check src tests scripts
+  just check
   ```
 
 - Never accept a token on the command line. Read secrets from the environment.
