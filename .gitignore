@@ -1,8 +1,7 @@
-__pycache__/
-*.py[cod]
+node_modules/
 /dist/
 /build/
-*.egg-info/
-.venv/
 /lychee/
-.ruff_cache/
+/.proof/
+spec/*_TTrace_*
+spec-report.json

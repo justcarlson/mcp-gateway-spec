@@ -22,9 +22,9 @@ Open a [rule proposal](https://github.com/justcarlson/mcp-gateway-spec/issues/ne
 In the pull request:
 
 - Add the rule to the right section of [SPEC.md](SPEC.md) in the same format as its neighbors. Add new sources to section 18 with a "verified on" date.
-- Add it to `src/mcp_gateway_check/rules.py` with the same level and window. The tests fail if SPEC.md and the registry disagree.
+- Add it to `src/mcp-gateway-check/rules.mts` with the same level and window. The tests fail if SPEC.md and the registry disagree.
 - Regenerate the rule index table in SPEC.md section 17 (the test prints the expected rows).
-- If the checker tests it, add a check in `checks.py`, a bad fixture in `tests/fixtures/bad/`, and a manifest entry.
+- If the checker tests it, add a check in `checks.mts`, a bad fixture in `tests/fixtures/bad/`, and a manifest entry.
 - Add a CHANGELOG entry. A new MUST is **Breaking**.
 
 Rule IDs never change meaning and are never reused.
@@ -42,8 +42,8 @@ Do not write that a product "conforms". Conformance belongs to a specific view, 
 
 ## Checker changes
 
-- Python 3.12 or later, standard library only.
-- Run the whole gate before you push. CI runs the same recipe (`uv` and `just` pinned in `.github/workflows/ci.yml`):
+- Node.js 24.22 or later with Effect 4.2.2 (`pnpm install --frozen-lockfile --ignore-scripts`).
+- Run the whole gate before you push. CI runs the same recipe:
 
   ```sh
   just check

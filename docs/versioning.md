@@ -4,7 +4,7 @@ This repo has two version numbers. They never mix.
 
 | What | Format | Where it lives | Example |
 |---|---|---|---|
-| Spec version | [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html) | `SPEC.md` header, `pyproject.toml`, git tags | `0.1.0` |
+| Spec version | [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html) | `SPEC.md` header, `package.json`, git tags | `0.1.0` |
 | MCP revision | Upstream date tag | [`upstream.json`](../upstream.json) | `2026-07-28` |
 
 The spec version says what *this* repo promises. The MCP revision is data: which upstream protocol revisions the rules cover. The revision never appears in the version number.
@@ -36,8 +36,8 @@ The checker skips rules outside the window and lists them in the report. It reje
 
 `conformance/mcp-<rev>.yaml` lists the rule IDs and levels for one revision, as frozen by one spec release. A claim such as "conforms to `mcp-2026-07-28` at Level 1" points at that file.
 
-- Write a profile with `python3 scripts/conformance.py --write <rev>`. Before the release, CI checks that it matches the registry.
-- After the tag in `frozen_in:` exists, the file never changes. `scripts/check_frozen.py` fails CI if it does.
+- Write a profile with `node scripts/conformance.mts --write <rev>`. Before the release, CI checks that it matches the registry.
+- After the tag in `frozen_in:` exists, the file never changes. `scripts/check-frozen.mts` fails CI if it does.
 - Later spec versions that add rules for the same revision do not edit the old profile. If a frozen profile needs a correction, release a new revision-specific profile and note it in CHANGELOG.
 
 ## Tracking upstream
@@ -49,7 +49,7 @@ The label starts the [upstream agent](upstream-agent.md) through a webhook. The 
 Run it locally without changing anything:
 
 ```sh
-python3 scripts/track_upstream.py --dry-run
+node scripts/track-upstream.mts --dry-run
 ```
 
 **Alternative: Renovate.** Dependabot cannot watch arbitrary GitHub releases. [Renovate](https://docs.renovatebot.com/) can, with a [`customManagers`](https://docs.renovatebot.com/modules/manager/regex/) regex entry that matches `"target": "<rev>"` in `upstream.json` and the [`github-releases`](https://docs.renovatebot.com/modules/datasource/github-releases/) datasource for `modelcontextprotocol/modelcontextprotocol`. That opens a PR instead of an issue. This repo uses the issue workflow because a revision bump always needs rule work that a bot cannot write.
@@ -73,6 +73,6 @@ Each CHANGELOG release has an **Upstream** subsection: which MCP revisions are s
 ## Release steps
 
 1. Update `CHANGELOG.md`, including **Upstream**.
-2. Bump the version in `pyproject.toml`, `src/mcp_gateway_check/__init__.py`, and the SPEC.md header.
-3. For a new revision: `python3 scripts/conformance.py --write <rev>`.
+2. Bump the version in `package.json`, `src/mcp-gateway-check/version.mts`, and the SPEC.md header.
+3. For a new revision: `node scripts/conformance.mts --write <rev>`.
 4. Merge with CI green, then tag `vX.Y.Z` on the merge commit and publish a GitHub release.

@@ -1,0 +1,40 @@
+{
+  "safety": [
+    {
+      "config": "spec/UpstreamTrack.cfg",
+      "min_states": 30
+    }
+  ],
+  "liveness": [
+    {
+      "config": "spec/UpstreamTrackLiveness.cfg"
+    }
+  ],
+  "weaker": [
+    {
+      "config": "spec/UpstreamTrackTimeoutDup.cfg",
+      "expected_invariant": "AtMostOneIssue"
+    },
+    {
+      "config": "spec/UpstreamTrackLostLabel.cfg",
+      "expected_invariant": "CurrentStageLabeled"
+    }
+  ],
+  "flips": [
+    {
+      "name": "relist-before-create",
+      "invariant": "AtMostOneIssue",
+      "spec": "spec/UpstreamTrack.tla"
+    },
+    {
+      "name": "repair-missing-label",
+      "invariant": "CurrentStageLabeled",
+      "spec": "spec/UpstreamTrack.tla"
+    },
+    {
+      "name": "patch-uses-target-tag",
+      "invariant": "ValidStageMarker",
+      "spec": "spec/UpstreamTrack.tla"
+    }
+  ]
+}
