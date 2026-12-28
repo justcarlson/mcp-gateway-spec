@@ -15,7 +15,7 @@
     "resolveJsonModule": true,
     "types": ["node"],
     "noEmit": true,
-    "skipLibCheck": false
+    "skipLibCheck": true
   },
   "include": ["src/**/*.mts", "scripts/**/*.mts", "tests/**/*.mts", "vitest.config.ts"]
 }

@@ -4,7 +4,7 @@
 
 - Bounds: 1 revision moving from RC (`1`) to final (`2`), `issueCount \in 0..2`, `MaxCrashes = 1`, finite timeout/crash budget. Results are checked at these bounds by `tla-ts@0.0.33`, not proved unbounded.
 - Assumptions:
-  1. GitHub `GET /repos/{owner}/{repo}/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100` returns the newly created issue on re-list after a timed-out `POST /issues` (eventual consistency lag is modeled by `UpstreamTrackTimeoutDup.cfg`).
+  1. GitHub `GET /repos/{owner}/{repo}/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=N` (paginated across all pages) returns the newly created issue on re-list after a timed-out `POST /issues` (stale/missing re-list lag is modeled by `cachedCount` vs `issueCount` and `UpstreamTrackTimeoutDup.cfg`).
   2. GitHub workflow concurrency serializes runs (`group: track-upstream`, `cancel-in-progress: false`).
   3. The marker comment `<!-- track-upstream <rev> <tag> -->` uniquely identifies the stage already applied to an issue.
 - Weaker gaps and production backstops:

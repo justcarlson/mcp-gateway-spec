@@ -51,8 +51,155 @@ export interface Inventory {
 }
 
 const decodeJsonUnknown = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.String));
+
+export const charLen = (value: string): number => Array.from(value).length;
+
+const isAsciiDigit = (code: number): boolean => code >= 48 && code <= 57;
+
+const parseExactJson = (text: string): unknown => {
+  let i = 0;
+  const n = text.length;
+  const skipWs = (): void => {
+    while (i < n) {
+      const c = text.charCodeAt(i);
+      if (c !== 32 && c !== 10 && c !== 13 && c !== 9) break;
+      i++;
+    }
+  };
+  const parseString = (): string => {
+    const start = i++;
+    while (i < n) {
+      const c = text.charCodeAt(i++);
+      if (c === 92) i++;
+      else if (c === 34) return decodeJsonString(text.slice(start, i));
+    }
+    return decodeJsonString(text.slice(start));
+  };
+  const parseNumber = (): number | bigint => {
+    const start = i;
+    if (text.charCodeAt(i) === 45) i++;
+    while (i < n && isAsciiDigit(text.charCodeAt(i))) i++;
+    let isFloat = false;
+    if (text.charCodeAt(i) === 46) {
+      isFloat = true;
+      i++;
+      while (i < n && isAsciiDigit(text.charCodeAt(i))) i++;
+    }
+    const exp = text.charCodeAt(i);
+    if (exp === 101 || exp === 69) {
+      isFloat = true;
+      i++;
+      const sign = text.charCodeAt(i);
+      if (sign === 43 || sign === 45) i++;
+      while (i < n && isAsciiDigit(text.charCodeAt(i))) i++;
+    }
+    const raw = text.slice(start, i);
+    if (!isFloat) {
+      const num = Number(raw);
+      return Number.isSafeInteger(num) ? num : BigInt(raw);
+    }
+    return Number(raw);
+  };
+  const parseValue = (): unknown => {
+    skipWs();
+    const c = text.charCodeAt(i);
+    if (c === 34) return parseString();
+    if (c === 123) {
+      i++;
+      const obj: Record<string, unknown> = {};
+      skipWs();
+      if (text.charCodeAt(i) === 125) {
+        i++;
+        return obj;
+      }
+      for (;;) {
+        skipWs();
+        const key = parseString();
+        skipWs();
+        i++;
+        Object.defineProperty(obj, key, { value: parseValue(), enumerable: true, writable: true, configurable: true });
+        skipWs();
+        if (text.charCodeAt(i) === 125) {
+          i++;
+          return obj;
+        }
+        i++;
+      }
+    }
+    if (c === 91) {
+      i++;
+      const arr: Array<unknown> = [];
+      skipWs();
+      if (text.charCodeAt(i) === 93) {
+        i++;
+        return arr;
+      }
+      for (;;) {
+        arr.push(parseValue());
+        skipWs();
+        if (text.charCodeAt(i) === 93) {
+          i++;
+          return arr;
+        }
+        i++;
+      }
+    }
+    if (c === 116) {
+      i += 4;
+      return true;
+    }
+    if (c === 102) {
+      i += 5;
+      return false;
+    }
+    if (c === 110) {
+      i += 4;
+      return null;
+    }
+    return parseNumber();
+  };
+  return parseValue();
+};
+
+export const decodeJsonExact = (text: string): Effect.Effect<unknown, Schema.SchemaError> =>
+  decodeJsonUnknown(text).pipe(Effect.map((parsed) => (/\d{16}/.test(text) ? parseExactJson(text) : parsed)));
 
 export const isRecord = (value: unknown): value is JsonRecord => Predicate.isObject(value) && !Array.isArray(value);
+
+export const canonicalJson = (value: unknown): string => {
+  if (value === undefined) return "null";
+  if (Predicate.isBigInt(value)) return value.toString();
+  if (value === null || Predicate.isBoolean(value) || Predicate.isNumber(value) || Predicate.isString(value)) {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (isRecord(value)) {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+};
+
+export const stringifyJsonPretty = (value: unknown, level = 0): string => {
+  if (value === undefined) return "null";
+  if (Predicate.isBigInt(value)) return value.toString();
+  if (value === null || Predicate.isBoolean(value) || Predicate.isNumber(value) || Predicate.isString(value)) {
+    return JSON.stringify(value);
+  }
+  const pad = "  ".repeat(level);
+  const inner = "  ".repeat(level + 1);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    return `[\n${value.map((item) => `${inner}${stringifyJsonPretty(item, level + 1)}`).join(",\n")}\n${pad}]`;
+  }
+  if (isRecord(value)) {
+    const entries = Object.entries(value).filter(([, v]) => v !== undefined);
+    if (entries.length === 0) return "{}";
+    return `{\n${entries.map(([k, v]) => `${inner}${JSON.stringify(k)}: ${stringifyJsonPretty(v, level + 1)}`).join(",\n")}\n${pad}}`;
+  }
+  return JSON.stringify(value);
+};
 
 export const toolLeaf = (tool: Tool): string => {
   const idx = tool.name.lastIndexOf(".");
@@ -350,7 +497,7 @@ export const loadPath = (
       const text = yield* fs
         .readFileString(f, "utf8")
         .pipe(Effect.mapError((failure) => new InputError({ message: `${f}: ${formatBoundaryError(failure)}` })));
-      const parsed = yield* decodeJsonUnknown(text).pipe(
+      const parsed = yield* decodeJsonExact(text).pipe(
         Effect.mapError((failure) => new InputError({ message: `${f}: ${formatBoundaryError(failure)}` })),
       );
       docs.push([label, parsed]);

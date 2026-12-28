@@ -4,6 +4,8 @@ import {
   type Inventory,
   type JsonRecord,
   type Tool,
+  canonicalJson,
+  charLen,
   isMetaTool,
   isRecord,
   isReviewedReadOnly,
@@ -371,7 +373,7 @@ export const tokens = (tool: Tool): number => {
   for (const [key, value] of Object.entries(tool.raw)) {
     if (TOKEN_FIELDS.has(key)) keep[key] = value;
   }
-  return Math.floor(JSON.stringify(keep).length / 4);
+  return Math.floor(charLen(canonicalJson(keep)) / 4);
 };
 
 const getProperties = (schema: unknown): JsonRecord =>
@@ -519,27 +521,25 @@ const checkNaming = (inv: Inventory, tool: Tool): Array<Finding> => {
   ) {
     out.push(makeFinding("NAME-8", `${pyRepr(leaf)} reuses a meta-tool name (${inv.metaTools.join(", ")})`, { tool }));
   }
-  if (tool.exposed.length > MAX_EXPOSED) {
+  const exposedLen = charLen(tool.exposed);
+  const leafLen = charLen(leaf);
+  if (exposedLen > MAX_EXPOSED) {
     out.push(
-      makeFinding(
-        "NAME-5",
-        `exposed name ${pyRepr(tool.exposed)} is ${tool.exposed.length} characters (max ${MAX_EXPOSED})`,
-        {
-          tool,
-        },
-      ),
+      makeFinding("NAME-5", `exposed name ${pyRepr(tool.exposed)} is ${exposedLen} characters (max ${MAX_EXPOSED})`, {
+        tool,
+      }),
     );
-  } else if (tool.exposed.length > TARGET_EXPOSED) {
+  } else if (exposedLen > TARGET_EXPOSED) {
     out.push(
       makeFinding(
         "NAME-6",
-        `exposed name ${pyRepr(tool.exposed)} is ${tool.exposed.length} characters (target ${TARGET_EXPOSED})`,
+        `exposed name ${pyRepr(tool.exposed)} is ${exposedLen} characters (target ${TARGET_EXPOSED})`,
         { tool },
       ),
     );
-  } else if (leaf.length > TARGET_LEAF) {
+  } else if (leafLen > TARGET_LEAF) {
     out.push(
-      makeFinding("NAME-6", `tool name ${pyRepr(leaf)} is ${leaf.length} characters (target ${TARGET_LEAF})`, { tool }),
+      makeFinding("NAME-6", `tool name ${pyRepr(leaf)} is ${leafLen} characters (target ${TARGET_LEAF})`, { tool }),
     );
   }
   const ann = toolAnnotations(tool);
@@ -557,17 +557,15 @@ const checkDescription = (tool: Tool): Array<Finding> => {
   if (!desc) {
     out.push(makeFinding("DESC-1", "no description", { tool }));
   } else {
-    const n = desc.length;
+    const n = charLen(desc);
     if (n > DESC_MAX) {
       out.push(makeFinding("DESC-3", `description is ${n} characters (max ${DESC_MAX})`, { tool }));
     } else if (n > DESC_TARGET || n < DESC_MIN) {
       out.push(makeFinding("DESC-2", `description is ${n} characters (target ${DESC_MIN}-${DESC_TARGET})`, { tool }));
     }
-    const first = firstSentence(desc);
-    if (first.length > FIRST_SENTENCE_MAX) {
-      out.push(
-        makeFinding("DESC-4", `first sentence is ${first.length} characters (max ${FIRST_SENTENCE_MAX})`, { tool }),
-      );
+    const firstLen = charLen(firstSentence(desc));
+    if (firstLen > FIRST_SENTENCE_MAX) {
+      out.push(makeFinding("DESC-4", `first sentence is ${firstLen} characters (max ${FIRST_SENTENCE_MAX})`, { tool }));
     }
   }
   const titleText = Predicate.isString(tool.raw.title) ? tool.raw.title : "";
@@ -773,11 +771,12 @@ export const checkGroup = (_inv: Inventory, group: Group): Array<Finding> => {
   if (group.hasMetadata) {
     const rawDesc = group.description ?? "";
     const desc = rawDesc.trim();
+    const gDescLen = charLen(desc);
     if (!desc) {
       out.push(makeFinding("DESC-9", "group has no description", { group: group.slug, source: src }));
-    } else if (desc.length > GROUP_DESC_MAX) {
+    } else if (gDescLen > GROUP_DESC_MAX) {
       out.push(
-        makeFinding("DESC-10", `group description is ${desc.length} characters (max ${GROUP_DESC_MAX})`, {
+        makeFinding("DESC-10", `group description is ${gDescLen} characters (max ${GROUP_DESC_MAX})`, {
           group: group.slug,
           source: src,
         }),
@@ -808,16 +807,17 @@ export const checkGroup = (_inv: Inventory, group: Group): Array<Finding> => {
       );
     }
     const instr = (group.instructions ?? "").trim();
-    if (instr.length > INSTR_MAX) {
+    const instrLen = charLen(instr);
+    if (instrLen > INSTR_MAX) {
       out.push(
-        makeFinding("DESC-12", `instructions are ${instr.length} characters (max ${INSTR_MAX})`, {
+        makeFinding("DESC-12", `instructions are ${instrLen} characters (max ${INSTR_MAX})`, {
           group: group.slug,
           source: src,
         }),
       );
-    } else if (instr.length > INSTR_TARGET) {
+    } else if (instrLen > INSTR_TARGET) {
       out.push(
-        makeFinding("DESC-11", `instructions are ${instr.length} characters (target ${INSTR_TARGET})`, {
+        makeFinding("DESC-11", `instructions are ${instrLen} characters (target ${INSTR_TARGET})`, {
           group: group.slug,
           source: src,
         }),

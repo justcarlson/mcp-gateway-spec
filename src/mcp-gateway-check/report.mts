@@ -1,5 +1,5 @@
 import { type Finding, type NotCheckedGap, type Severity, findingAsDict, findingTarget } from "./checks.mts";
-import { type Inventory } from "./model.mts";
+import { type Inventory, stringifyJsonPretty } from "./model.mts";
 import { RULES, isMandatory } from "./rules.mts";
 import { SPEC_VERSION, VERSION } from "./version.mts";
 
@@ -99,7 +99,7 @@ export const toJson = (
       live: inv.live,
     };
   }
-  return JSON.stringify(doc, null, 2);
+  return stringifyJsonPretty(doc);
 };
 
 export const toText = (

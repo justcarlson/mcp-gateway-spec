@@ -48,7 +48,7 @@ interface CommonOptions {
 
 type ParsedCommand =
   | { readonly _tag: "Version" }
-  | { readonly _tag: "Help" }
+  | { readonly _tag: "Help"; readonly text: string; readonly exitCode: number }
   | {
       readonly _tag: "Rules";
       readonly format: "text" | "json";
@@ -83,6 +83,56 @@ commands:
 options:
   -h, --help  show this help message and exit
   --version   show program's version number and exit`;
+
+const COMMON_HELP = `  --mcp-revision REV            MCP revision: dated revision, 'draft', or 'target'
+  --namespace {auto,path,prefix,file,none}
+                                how tools map to groups (default: auto)
+  --separator SEPARATOR         gateway prefix separator for --namespace prefix
+  --discovery {auto,flat,progressive,code}
+                                how the view is served to clients (default: auto)
+  --meta-tools META_TOOLS       comma-separated meta-tool names
+  --token-env TOKEN_ENV         bearer token env var for URLs (default: MCP_TOKEN)
+  --header-env HEADER=ENVVAR    send HEADER with the value of ENVVAR (repeatable)
+  --user-agent USER_AGENT       User-Agent for URLs (--header-env User-Agent=ENV wins)
+  --format {text,json}          output format (default: text)
+  --waivers WAIVERS             TOML waiver file
+  --fail-on {error,warning}     lowest unwaived severity that exits 1 (default: error)
+  --all                         show every finding in text output`;
+
+const CHECK_HELP_TEXT = `usage: mcp-gateway-check check [-h] inputs [inputs ...] [options]
+
+check a tools/list file, a directory, or a live URL
+
+positional arguments:
+  inputs                        JSON file, directory of JSON files, or http(s) URL
+
+options:
+  -h, --help                    show this help message and exit
+${COMMON_HELP}`;
+
+const DIFF_HELP_TEXT = `usage: mcp-gateway-check diff [-h] old new [options]
+
+compare two snapshots (change review or edge sync)
+
+positional arguments:
+  old                           baseline or upstream snapshot
+  new                           candidate or edge snapshot
+
+options:
+  -h, --help                    show this help message and exit
+  --mode {change,sync}          diff mode (default: change)
+  --aliases ALIASES             TOML file with an [aliases] table: old = "new"
+  --strip-prefix STRIP_PREFIX   edge prefix to remove before matching (sync mode)
+${COMMON_HELP}`;
+
+const RULES_HELP_TEXT = `usage: mcp-gateway-check rules [-h] [--format {text,json}] [--mcp-revision REV]
+
+list every rule ID
+
+options:
+  -h, --help                    show this help message and exit
+  --format {text,json}          output format (default: text)
+  --mcp-revision REV            list only rules that apply to this revision`;
 
 const todayIso = (): string => {
   const now = new Date();
@@ -122,6 +172,7 @@ const choose = <T extends string>(
 
 const parseCommonFlag = (
   arg: string,
+  inlineVal: string | undefined,
   takeValue: () => Effect.Effect<string, InputError>,
   opts: CommonOptions,
 ): Effect.Effect<CommonOptions | null, InputError> =>
@@ -139,7 +190,12 @@ const parseCommonFlag = (
     if (arg === "--format") return { ...opts, format: yield* choose("--format", yield* takeValue(), FORMATS) };
     if (arg === "--waivers") return { ...opts, waivers: yield* takeValue() };
     if (arg === "--fail-on") return { ...opts, failOn: yield* choose("--fail-on", yield* takeValue(), FAIL_ONS) };
-    if (arg === "--all") return { ...opts, all: true };
+    if (arg === "--all") {
+      if (inlineVal !== undefined) {
+        return yield* new InputError({ message: `argument --all: ignored explicit argument ${pyRepr(inlineVal)}` });
+      }
+      return { ...opts, all: true };
+    }
     if (arg === "--today") return { ...opts, today: yield* parseIsoDate(yield* takeValue()) };
     return null;
   });
@@ -150,6 +206,9 @@ const splitInlineFlag = (token: string): readonly [string, string | undefined] =
   return eq === -1 ? [token, undefined] : [token.slice(0, eq), token.slice(eq + 1)];
 };
 
+const isMissingArgToken = (next: string | undefined): next is undefined =>
+  next === undefined || (next.startsWith("-") && next !== "-");
+
 const parseArgs = (rawArgv: ReadonlyArray<string>): Effect.Effect<ParsedCommand, InputError> =>
   Effect.gen(function* () {
     const argv = [...rawArgv];
@@ -157,22 +216,24 @@ const parseArgs = (rawArgv: ReadonlyArray<string>): Effect.Effect<ParsedCommand,
     if (first !== undefined && first !== "check" && first !== "diff" && first !== "rules" && !first.startsWith("-")) {
       argv.unshift("check");
     }
-    if (argv.length === 0) return { _tag: "Help" as const };
+    if (argv.length === 0) return { _tag: "Help" as const, text: HELP_TEXT, exitCode: EXIT_INPUT };
     const head = argv[0];
     if (head === "--version") return { _tag: "Version" as const };
-    if (head === "-h" || head === "--help") return { _tag: "Help" as const };
+    if (head === "-h" || head === "--help") return { _tag: "Help" as const, text: HELP_TEXT, exitCode: EXIT_OK };
 
     if (head === "rules") {
       let format: "text" | "json" = "text";
       let mcpRevision: string | undefined;
       for (let i = 1; i < argv.length; i++) {
         const raw = argv[i] ?? "";
-        if (raw === "-h" || raw === "--help") return { _tag: "Help" as const };
+        if (raw === "-h" || raw === "--help") {
+          return { _tag: "Help" as const, text: RULES_HELP_TEXT, exitCode: EXIT_OK };
+        }
         const [flag, inlineVal] = splitInlineFlag(raw);
         const takeValue = (): Effect.Effect<string, InputError> => {
           if (inlineVal !== undefined) return Effect.succeed(inlineVal);
           const next = argv[++i];
-          if (next === undefined)
+          if (isMissingArgToken(next))
             return Effect.fail(new InputError({ message: `argument ${flag}: expected one argument` }));
           return Effect.succeed(next);
         };
@@ -197,17 +258,19 @@ const parseArgs = (rawArgv: ReadonlyArray<string>): Effect.Effect<ParsedCommand,
           endOfOpts = true;
           continue;
         }
-        if (!endOfOpts && (raw === "-h" || raw === "--help")) return { _tag: "Help" as const };
+        if (!endOfOpts && (raw === "-h" || raw === "--help")) {
+          return { _tag: "Help" as const, text: CHECK_HELP_TEXT, exitCode: EXIT_OK };
+        }
         if (!endOfOpts && raw.startsWith("-")) {
           const [flag, inlineVal] = splitInlineFlag(raw);
           const takeValue = (): Effect.Effect<string, InputError> => {
             if (inlineVal !== undefined) return Effect.succeed(inlineVal);
             const next = argv[++i];
-            if (next === undefined)
+            if (isMissingArgToken(next))
               return Effect.fail(new InputError({ message: `argument ${flag}: expected one argument` }));
             return Effect.succeed(next);
           };
-          const updated = yield* parseCommonFlag(flag, takeValue, opts);
+          const updated = yield* parseCommonFlag(flag, inlineVal, takeValue, opts);
           if (updated === null) return yield* new InputError({ message: `unrecognized arguments: ${raw}` });
           opts = updated;
         } else {
@@ -232,13 +295,15 @@ const parseArgs = (rawArgv: ReadonlyArray<string>): Effect.Effect<ParsedCommand,
           endOfOpts = true;
           continue;
         }
-        if (!endOfOpts && (raw === "-h" || raw === "--help")) return { _tag: "Help" as const };
+        if (!endOfOpts && (raw === "-h" || raw === "--help")) {
+          return { _tag: "Help" as const, text: DIFF_HELP_TEXT, exitCode: EXIT_OK };
+        }
         if (!endOfOpts && raw.startsWith("-")) {
           const [flag, inlineVal] = splitInlineFlag(raw);
           const takeValue = (): Effect.Effect<string, InputError> => {
             if (inlineVal !== undefined) return Effect.succeed(inlineVal);
             const next = argv[++i];
-            if (next === undefined)
+            if (isMissingArgToken(next))
               return Effect.fail(new InputError({ message: `argument ${flag}: expected one argument` }));
             return Effect.succeed(next);
           };
@@ -249,7 +314,7 @@ const parseArgs = (rawArgv: ReadonlyArray<string>): Effect.Effect<ParsedCommand,
           } else if (flag === "--strip-prefix") {
             stripPrefix = yield* takeValue();
           } else {
-            const updated = yield* parseCommonFlag(flag, takeValue, opts);
+            const updated = yield* parseCommonFlag(flag, inlineVal, takeValue, opts);
             if (updated === null) return yield* new InputError({ message: `unrecognized arguments: ${raw}` });
             opts = updated;
           }
@@ -292,7 +357,7 @@ const loadSource = (
 > =>
   Effect.gen(function* () {
     if (source.startsWith("http://") || source.startsWith("https://")) {
-      const headerEnvs: Record<string, string> = {};
+      const headerEntries: Array<readonly [string, string]> = [];
       for (const item of opts.headerEnv) {
         const eq = item.indexOf("=");
         if (eq === -1) {
@@ -300,8 +365,9 @@ const loadSource = (
             message: `--header-env ${pyRepr(item)}: use HEADER=ENVVAR`,
           });
         }
-        headerEnvs[item.slice(0, eq)] = item.slice(eq + 1);
+        headerEntries.push([item.slice(0, eq), item.slice(eq + 1)]);
       }
+      const headerEnvs = Object.fromEntries(headerEntries);
       const protocol = protocolFor(loadUpstream(), revision);
       const doc = yield* fetchTools(source, {
         tokenEnv: opts.tokenEnv,
@@ -351,7 +417,7 @@ const loadInventory = (
           ...(url !== undefined ? { url } : {}),
           protocol,
           mode,
-          cache: { ttlMs: cache.ttlMs, cacheScope: cache.cacheScope },
+          cache: { ttlMs: cache.ttlMs ?? null, cacheScope: cache.cacheScope ?? null },
         });
       }
     }
@@ -375,16 +441,16 @@ const loadAliases = (
         message: `${path}: [aliases] must map old names to new names`,
       });
     }
-    const out: Record<string, string> = {};
+    const entries: Array<readonly [string, string]> = [];
     for (const [k, v] of Object.entries(table)) {
       if (!Predicate.isString(v)) {
         return yield* new InputError({
           message: `${path}: [aliases] must map old names to new names`,
         });
       }
-      out[k] = v;
+      entries.push([k, v]);
     }
-    return out;
+    return Object.fromEntries(entries);
   });
 
 const finishReport = (
@@ -441,7 +507,7 @@ export const runCli = (
       Match.tag("Version", () =>
         Effect.succeed({ exitCode: EXIT_OK, stdout: `mcp-gateway-check ${VERSION}\n`, stderr: "" }),
       ),
-      Match.tag("Help", () => Effect.succeed({ exitCode: EXIT_OK, stdout: `${HELP_TEXT}\n`, stderr: "" })),
+      Match.tag("Help", ({ text, exitCode }) => Effect.succeed({ exitCode, stdout: `${text}\n`, stderr: "" })),
       Match.tag("Rules", ({ format, mcpRevision }) =>
         Effect.gen(function* () {
           const resolved = mcpRevision !== undefined ? yield* resolveRevision(upstream, mcpRevision) : undefined;

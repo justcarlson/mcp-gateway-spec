@@ -1,8 +1,8 @@
 import { createEffectActor, createEffectLogic, setupEffect, waitFor } from "@xstate/effect";
-import { Duration, Effect, Match, Option, Predicate, Schema } from "effect";
+import { Duration, Effect, Match, Predicate, Result, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { InputError, RpcError, formatBoundaryError } from "./errors.mts";
-import { type JsonRecord, type LiveMeta, isRecord } from "./model.mts";
+import { type JsonRecord, type LiveMeta, decodeJsonExact, isRecord } from "./model.mts";
 import { STATELESS } from "./rules.mts";
 import { VERSION } from "./version.mts";
 
@@ -11,9 +11,6 @@ export const CLIENT_INFO = { name: "mcp-gateway-check", version: VERSION } as co
 export const USER_AGENT = `mcp-gateway-check/${VERSION}`;
 const META_PREFIX = "io.modelcontextprotocol/";
 const MAX_PAGES = 1000;
-
-const decodeJsonUnknown = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
-const decodeJsonEffect = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 const FetchContextSchema = Schema.Struct({
   url: Schema.String,
@@ -66,6 +63,7 @@ type PageOutcome =
       readonly cacheScope: unknown;
     }
   | { readonly _tag: "AuthFailed"; readonly message: string }
+  | { readonly _tag: "InvalidResponse"; readonly message: string }
   | { readonly _tag: "PageFailed"; readonly message: string };
 
 type InitOutcome =
@@ -83,22 +81,24 @@ export interface LiveFetchResult {
 
 const parseMessages = (text: string, ctype: string): Effect.Effect<Array<JsonRecord>, InputError> => {
   if (ctype.includes("text/event-stream")) {
-    const out: Array<JsonRecord> = [];
-    let data: Array<string> = [];
-    for (const line of [...text.split(/\r?\n/), ""]) {
-      if (line.startsWith("data:")) {
-        data.push(line.slice(5).trimStart());
-      } else if (line === "" && data.length > 0) {
-        const decoded = decodeJsonUnknown(data.join("\n"));
-        if (Option.isSome(decoded) && isRecord(decoded.value)) {
-          out.push(decoded.value);
+    return Effect.gen(function* () {
+      const out: Array<JsonRecord> = [];
+      let data: Array<string> = [];
+      for (const line of [...text.split(/\r?\n/), ""]) {
+        if (line.startsWith("data:")) {
+          data.push(line.slice(5).trimStart());
+        } else if (line === "" && data.length > 0) {
+          const decoded = yield* Effect.result(decodeJsonExact(data.join("\n")));
+          if (Result.isSuccess(decoded) && isRecord(decoded.success)) {
+            out.push(decoded.success);
+          }
+          data = [];
         }
-        data = [];
       }
-    }
-    return Effect.succeed(out);
+      return out;
+    });
   }
-  return decodeJsonEffect(text).pipe(
+  return decodeJsonExact(text).pipe(
     Effect.mapError(
       (failure) => new InputError({ message: `invalid JSON from server: ${formatBoundaryError(failure)}` }),
     ),
@@ -146,9 +146,17 @@ const mcpPost = (
       HttpClientRequest.bodyText(JSON.stringify(body), "application/json"),
     );
 
-    const response = yield* client.execute(request).pipe(
+    const { status, nextSession, ctype, text } = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const response = yield* client.execute(request);
+        const session = response.headers["mcp-session-id"] ?? input.session;
+        const contentType = response.headers["content-type"] ?? "";
+        const bodyText = response.status >= 400 || input.notify ? "" : yield* response.text;
+        return { status: response.status, nextSession: session, ctype: contentType, text: bodyText };
+      }),
+    ).pipe(
       Effect.timeoutOrElse({
-        duration: Duration.seconds(input.timeoutSec),
+        duration: Duration.millis(Math.max(1, Math.round(input.timeoutSec * 1000))),
         orElse: () => Effect.fail(new InputError({ message: `${input.url}: request timed out` })),
       }),
       Effect.mapError((failure) =>
@@ -158,21 +166,16 @@ const mcpPost = (
       ),
     );
 
-    if (response.status >= 400) {
+    if (status >= 400) {
       return yield* new RpcError({
-        message: `HTTP ${response.status} for ${input.method}`,
-        http: response.status,
+        message: `HTTP ${status} for ${input.method}`,
+        http: status,
       });
     }
 
-    const nextSession = response.headers["mcp-session-id"] ?? input.session;
     if (input.notify) {
       return { session: nextSession, result: undefined };
     }
-    const text = yield* response.text.pipe(
-      Effect.mapError((failure) => new InputError({ message: `${input.url}: ${formatBoundaryError(failure)}` })),
-    );
-    const ctype = response.headers["content-type"] ?? "";
     const messages = yield* parseMessages(text, ctype);
     for (const message of messages) {
       if (message.id === input.msgId) {
@@ -196,18 +199,28 @@ const toolsPageLogic = createEffectLogic({
       if (!isRecord(res.result) || !Array.isArray(res.result.tools)) {
         return yield* new InputError({ message: "tools/list returned no tools array" });
       }
-      const tools = res.result.tools.filter(isRecord);
-      const nextCursor =
-        Predicate.isString(res.result.nextCursor) && res.result.nextCursor.length > 0
-          ? res.result.nextCursor
-          : undefined;
+      if (!res.result.tools.every(isRecord)) {
+        return {
+          _tag: "InvalidResponse" as const,
+          message: `${input.url}: tools/list returned a non-object tool entry`,
+        };
+      }
+      const rawCursor = res.result.nextCursor;
+      if (rawCursor !== undefined && rawCursor !== null && !Predicate.isString(rawCursor)) {
+        return {
+          _tag: "InvalidResponse" as const,
+          message: `${input.url}: tools/list returned a non-string nextCursor`,
+        };
+      }
+      const tools = res.result.tools;
+      const nextCursor = Predicate.isString(rawCursor) && rawCursor.length > 0 ? rawCursor : undefined;
       return {
         _tag: "PageOk" as const,
         session: res.session,
         tools,
         nextCursor,
-        ttlMs: res.result.ttlMs,
-        cacheScope: res.result.cacheScope,
+        ttlMs: res.result.ttlMs ?? null,
+        cacheScope: res.result.cacheScope ?? null,
       };
     }).pipe(
       Effect.catchTags({
@@ -331,6 +344,10 @@ const fetchToolsMachine = setupEffect({
         onDone: ({ context, event }) =>
           Match.value(event.output).pipe(
             Match.tag("AuthFailed", ({ message }) => ({
+              target: "failed" as const,
+              context: { ...context, errorMessage: message },
+            })),
+            Match.tag("InvalidResponse", ({ message }) => ({
               target: "failed" as const,
               context: { ...context, errorMessage: message },
             })),
@@ -476,6 +493,10 @@ const fetchToolsMachine = setupEffect({
         onDone: ({ context, event }) =>
           Match.value(event.output).pipe(
             Match.tag("AuthFailed", ({ message }) => ({
+              target: "failed" as const,
+              context: { ...context, errorMessage: message },
+            })),
+            Match.tag("InvalidResponse", ({ message }) => ({
               target: "failed" as const,
               context: { ...context, errorMessage: message },
             })),

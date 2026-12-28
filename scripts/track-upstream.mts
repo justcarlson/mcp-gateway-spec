@@ -10,7 +10,17 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const API = "https://api.github.com";
 const TAG_RE = /^(\d{4}-\d{2}-\d{2})(-RC\d*)?$/;
 const MAX_ITEMS = 12;
+const MAX_ISSUE_PAGES = 100;
+const ISSUES_PER_PAGE = 100;
 export const LABEL = "mcp-upstream";
+
+export class TrackArgError extends Data.TaggedError("TrackArgError")<{
+  readonly message: string;
+}> {}
+
+export const TRACK_HELP_TEXT = `usage: track-upstream [-h] [--upstream PATH] [--dry-run] [--releases-file PATH] [--changelog-dir PATH] [--issues-file PATH]
+
+Compare upstream MCP releases with upstream.json and open one tracking issue per new revision.`;
 
 const decodeJsonUnknown = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -72,7 +82,7 @@ export class GitHubService extends Context.Service<
     ) => Effect.Effect<unknown, GitHubError>;
   }
 >()("mcp-gateway-spec/GitHubService") {
-  static readonly layer = (token: string | undefined) =>
+  static readonly layer = (token: string | undefined, timeoutSec = 30) =>
     Layer.effect(
       GitHubService,
       Effect.gen(function* () {
@@ -102,9 +112,15 @@ export class GitHubService extends Context.Service<
             opts?.body !== undefined
               ? HttpClientRequest.bodyText(withHeaders, JSON.stringify(opts.body), "application/json")
               : withHeaders;
-          const resp = yield* client.execute(req).pipe(
+          const { status, text } = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const resp = yield* client.execute(req);
+              const bodyText = yield* resp.text;
+              return { status: resp.status, text: bodyText };
+            }),
+          ).pipe(
             Effect.timeoutOrElse({
-              duration: Duration.seconds(30),
+              duration: Duration.millis(Math.max(1, Math.round(timeoutSec * 1000))),
               orElse: () =>
                 Effect.fail(
                   new GitHubError({
@@ -125,20 +141,11 @@ export class GitHubService extends Context.Service<
                   }),
             ),
           );
-          const text = yield* resp.text.pipe(
-            Effect.mapError(
-              (failure) =>
-                new GitHubError({
-                  message: `${method} ${path}: ${formatBoundaryError(failure)}`,
-                  ambiguous: method === "POST",
-                }),
-            ),
-          );
-          if (resp.status >= 400) {
+          if (status >= 400) {
             return yield* new GitHubError({
-              message: `HTTP ${resp.status} for ${method} ${path}`,
-              status: resp.status,
-              ambiguous: method === "POST" && resp.status >= 500,
+              message: `HTTP ${status} for ${method} ${path}`,
+              status,
+              ambiguous: method === "POST" && status >= 500,
             });
           }
           if (opts?.raw) return text;
@@ -204,7 +211,7 @@ export const newRevisions = (
   const newest = keys[keys.length - 1] ?? "";
   const best = new Map<string, Release>();
   for (const rel of releases) {
-    const known = revisions[rel.rev];
+    const known = Object.hasOwn(revisions, rel.rev) ? revisions[rel.rev] : undefined;
     if (known === undefined) {
       if (rel.rev < newest) continue;
     } else if (rel.rc || (isRecord(known) && known.status === "final")) {
@@ -236,7 +243,8 @@ export const summarize = (mdx: string): Array<string> => {
       .replaceAll(/\s+/g, " ")
       .trim();
     const sentence = text.split(/(?<=[.!?])\s/)[0] ?? text;
-    items.push(sentence.length <= 200 ? sentence : `${sentence.slice(0, 197)}...`);
+    const chars = Array.from(sentence);
+    items.push(chars.length <= 200 ? sentence : `${chars.slice(0, 197).join("")}...`);
   }
   return items.slice(0, MAX_ITEMS);
 };
@@ -289,6 +297,33 @@ export const issueBody = (
 const findExistingIssue = (issues: ReadonlyArray<IssueRecord>, title: string): IssueRecord | undefined =>
   issues.find((i) => i.title === title && !Object.prototype.hasOwnProperty.call(i, "pull_request"));
 
+const planExistingUpdate = (
+  rev: string,
+  tag: string,
+  title: string,
+  body: string,
+  existing: IssueRecord,
+): Extract<TrackAction, { readonly _tag: "Update" }> | null => {
+  const labeled = existing.labels.some((l) => l.name === LABEL);
+  const newTag = !existing.body.includes(markerFor(rev, tag));
+  const reopen = existing.state !== "open";
+  if (reopen && !newTag) return null;
+  const newBody = existing.body !== body;
+  const relabel = newTag || !labeled;
+  if (!newBody && !relabel) return null;
+  return {
+    _tag: "Update",
+    rev,
+    tag,
+    number: existing.number,
+    title,
+    body: newBody ? body : null,
+    labeled,
+    relabel,
+    reopen,
+  };
+};
+
 export const planActions = (
   ownRepo: string,
   upstreamRepo: string,
@@ -306,25 +341,8 @@ export const planActions = (
       actions.push({ _tag: "Create", rev: rel.rev, tag: rel.tag, title, body });
       continue;
     }
-    const labeled = existing.labels.some((l) => l.name === LABEL);
-    const newTag = !existing.body.includes(markerFor(rel.rev, rel.tag));
-    const reopen = existing.state !== "open";
-    if (reopen && !newTag) continue;
-    const newBody = existing.body !== body;
-    const relabel = newTag || !labeled;
-    if (newBody || relabel) {
-      actions.push({
-        _tag: "Update",
-        rev: rel.rev,
-        tag: rel.tag,
-        number: existing.number,
-        title,
-        body: newBody ? body : null,
-        labeled,
-        relabel,
-        reopen,
-      });
-    }
+    const update = planExistingUpdate(rel.rev, rel.tag, title, body, existing);
+    if (update !== null) actions.push(update);
   }
   return actions;
 };
@@ -332,11 +350,19 @@ export const planActions = (
 const listBotIssues = (ownRepo: string): Effect.Effect<Array<IssueRecord>, GitHubError, GitHubService> =>
   Effect.gen(function* () {
     const gh = yield* GitHubService;
-    const raw = yield* gh.request(
-      "GET",
-      `/repos/${ownRepo}/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100`,
-    );
-    return parseIssues(raw);
+    const all: Array<IssueRecord> = [];
+    for (let page = 1; page <= MAX_ISSUE_PAGES; page++) {
+      const raw = yield* gh.request(
+        "GET",
+        `/repos/${ownRepo}/issues?state=all&creator=github-actions%5Bbot%5D&per_page=${ISSUES_PER_PAGE}&page=${page}`,
+      );
+      if (!Array.isArray(raw)) {
+        return yield* new GitHubError({ message: `GET issues page ${page}: expected array` });
+      }
+      all.push(...parseIssues(raw));
+      if (raw.length < ISSUES_PER_PAGE) return all;
+    }
+    return yield* new GitHubError({ message: `GET issues exceeded ${MAX_ISSUE_PAGES} pages` });
   });
 
 const applyUpdate = (
@@ -384,22 +410,9 @@ export const applyAction = (
                 const refreshed = yield* relist();
                 const existing = findExistingIssue(refreshed, create.title);
                 if (existing === undefined) return yield* err;
-                const labeled = existing.labels.some((l) => l.name === LABEL);
-                const newTag = !existing.body.includes(markerFor(create.rev, create.tag));
-                const newBody = existing.body !== create.body;
-                const relabel = newTag || !labeled;
-                if (newBody || relabel) {
-                  yield* applyUpdate(ownRepo, {
-                    _tag: "Update",
-                    rev: create.rev,
-                    tag: create.tag,
-                    number: existing.number,
-                    title: create.title,
-                    body: newBody ? create.body : null,
-                    labeled,
-                    relabel,
-                    reopen: existing.state !== "open",
-                  });
+                const update = planExistingUpdate(create.rev, create.tag, create.title, create.body, existing);
+                if (update !== null) {
+                  yield* applyUpdate(ownRepo, update);
                 }
               }),
             ),
@@ -522,51 +535,84 @@ export const runTrackUpstream = (
     return { stdout: `${out.join("\n")}\n` };
   });
 
-const parseTrackArgs = (argv: ReadonlyArray<string>): TrackOptions => {
-  let upstreamPath = resolve(ROOT, "upstream.json");
-  let dryRun = false;
-  let releasesFile: string | undefined;
-  let changelogDir: string | undefined;
-  let issuesFile: string | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] ?? "";
-    if (arg === "--dry-run") {
-      dryRun = true;
-    } else if (arg === "--upstream" && argv[i + 1] !== undefined) {
-      upstreamPath = resolve(argv[++i] ?? upstreamPath);
-    } else if (arg === "--releases-file" && argv[i + 1] !== undefined) {
-      releasesFile = resolve(argv[++i] ?? "");
-    } else if (arg === "--changelog-dir" && argv[i + 1] !== undefined) {
-      changelogDir = resolve(argv[++i] ?? "");
-    } else if (arg === "--issues-file" && argv[i + 1] !== undefined) {
-      issuesFile = resolve(argv[++i] ?? "");
+export type ParsedTrackArgs = { readonly _tag: "Help" } | { readonly _tag: "Run"; readonly opts: TrackOptions };
+
+export const parseTrackArgs = (argv: ReadonlyArray<string>): Effect.Effect<ParsedTrackArgs, TrackArgError> =>
+  Effect.gen(function* () {
+    let upstreamPath = resolve(ROOT, "upstream.json");
+    let dryRun = false;
+    let releasesFile: string | undefined;
+    let changelogDir: string | undefined;
+    let issuesFile: string | undefined;
+    for (let i = 0; i < argv.length; i++) {
+      const raw = argv[i] ?? "";
+      if (raw === "-h" || raw === "--help") return { _tag: "Help" as const };
+      const eq = raw.startsWith("--") ? raw.indexOf("=") : -1;
+      const flag = eq === -1 ? raw : raw.slice(0, eq);
+      const inlineVal = eq === -1 ? undefined : raw.slice(eq + 1);
+      const takeValue = (): Effect.Effect<string, TrackArgError> => {
+        if (inlineVal !== undefined) return Effect.succeed(inlineVal);
+        const next = argv[++i];
+        if (next === undefined || (next.startsWith("-") && next !== "-")) {
+          return Effect.fail(new TrackArgError({ message: `argument ${flag}: expected one argument` }));
+        }
+        return Effect.succeed(next);
+      };
+      if (flag === "--dry-run") {
+        if (inlineVal !== undefined) {
+          return yield* new TrackArgError({ message: `argument --dry-run: ignored explicit argument '${inlineVal}'` });
+        }
+        dryRun = true;
+      } else if (flag === "--upstream") {
+        upstreamPath = resolve(yield* takeValue());
+      } else if (flag === "--releases-file") {
+        releasesFile = resolve(yield* takeValue());
+      } else if (flag === "--changelog-dir") {
+        changelogDir = resolve(yield* takeValue());
+      } else if (flag === "--issues-file") {
+        issuesFile = resolve(yield* takeValue());
+      } else {
+        return yield* new TrackArgError({ message: `unrecognized arguments: ${raw}` });
+      }
     }
-  }
-  return {
-    upstreamPath,
-    dryRun,
-    releasesFile,
-    changelogDir,
-    issuesFile,
-    ownRepo: process.env.GITHUB_REPOSITORY ?? "justcarlson/mcp-gateway-spec",
-  };
-};
+    return {
+      _tag: "Run" as const,
+      opts: {
+        upstreamPath,
+        dryRun,
+        releasesFile,
+        changelogDir,
+        issuesFile,
+        ownRepo: process.env.GITHUB_REPOSITORY ?? "justcarlson/mcp-gateway-spec",
+      },
+    };
+  });
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const opts = parseTrackArgs(process.argv.slice(2));
   const ghLayer = GitHubService.layer(process.env.GITHUB_TOKEN).pipe(Layer.provide(NodeHttpClient.layerNodeHttp));
   const layer = Layer.mergeAll(ghLayer, NodeFileSystem.layer, NodePath.layer);
   void Effect.runPromise(
-    runTrackUpstream(opts).pipe(
-      Effect.provide(layer),
+    parseTrackArgs(process.argv.slice(2)).pipe(
+      Effect.flatMap((parsed) =>
+        Match.value(parsed).pipe(
+          Match.tag("Help", () => Effect.succeed({ exitCode: 0, stdout: `${TRACK_HELP_TEXT}\n` })),
+          Match.tag("Run", ({ opts }) =>
+            runTrackUpstream(opts).pipe(
+              Effect.provide(layer),
+              Effect.map((res) => ({ exitCode: 0, stdout: res.stdout })),
+            ),
+          ),
+          Match.exhaustive,
+        ),
+      ),
       Effect.match({
         onFailure: (failure) => {
           process.stderr.write(`track-upstream: ${failure.message}\n`);
-          process.exitCode = 1;
+          process.exitCode = Predicate.isTagged(failure, "TrackArgError") ? 2 : 1;
         },
         onSuccess: (res) => {
           process.stdout.write(res.stdout);
-          process.exitCode = 0;
+          process.exitCode = res.exitCode;
         },
       }),
     ),

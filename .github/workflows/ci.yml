@@ -54,7 +54,7 @@ jobs:
             errors.push("Start the body at ## Summary, with no preamble.");
           }
           const section = (name) => {
-            const re = new RegExp(`^## +${name}\\s*$([\\s\\S]*?)(?=^## |$)`, "m");
+            const re = new RegExp(`^## +${name}[^\\S\\n]*$([\\s\\S]*?)(?=^## |$(?!\\n))`, "m");
             return re.exec(text)?.[1] ?? "";
           };
           const summary = section("Summary");

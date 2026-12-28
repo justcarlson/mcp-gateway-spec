@@ -54,14 +54,13 @@ MaintainerCloseAndReopen ==
   /\ labeled' = FALSE
   /\ UNCHANGED <<upstreamTag, issueCount, issueTag, phase, targetTag, cachedCount, crashesLeft, emittedFinal>>
 
-\* Start a run when no issue is visible yet (or blind retry when ReListBeforeCreate = FALSE).
+\* Start a run when the run believes no issue exists (cachedCount = 0).
 StartCreate ==
   /\ phase = "idle"
-  /\ issueCount = 0
+  /\ cachedCount = 0
   /\ phase' = "creating"
   /\ targetTag' = upstreamTag
-  /\ cachedCount' = 0
-  /\ UNCHANGED <<upstreamTag, issueCount, issueTag, issueOpen, labeled, crashesLeft, emittedFinal>>
+  /\ UNCHANGED <<upstreamTag, issueCount, issueTag, issueOpen, labeled, cachedCount, crashesLeft, emittedFinal>>
 
 \* POST /issues succeeds and caller receives the response.
 CreateOk ==
@@ -107,9 +106,10 @@ RetryAfterCreateTimeout ==
             /\ cachedCount' = 1
   /\ UNCHANGED <<upstreamTag, targetTag, crashesLeft>>
 
-\* Start safe update sequence when an issue exists and upstream tag advanced.
+\* Start safe update sequence when an issue is observed and upstream tag advanced.
 StartNewTagUpdate ==
   /\ phase = "idle"
+  /\ cachedCount = 1
   /\ issueCount = 1
   /\ issueTag < upstreamTag
   /\ targetTag' = upstreamTag
@@ -148,6 +148,7 @@ AddLabel ==
 \* Repair an open issue whose label was dropped by an earlier failed run.
 RepairLabel ==
   /\ phase = "idle"
+  /\ cachedCount = 1
   /\ issueCount = 1
   /\ issueOpen = TRUE
   /\ issueTag = upstreamTag
@@ -161,6 +162,7 @@ RepairLabel ==
 \* When RepairMissingLabel = FALSE, it misses an unlabeled open issue at the same tag.
 FinishNoop ==
   /\ phase = "idle"
+  /\ cachedCount = 1
   /\ issueCount = 1
   /\ issueTag = upstreamTag
   /\ (issueOpen = FALSE \/ labeled = TRUE \/ ~RepairMissingLabel)

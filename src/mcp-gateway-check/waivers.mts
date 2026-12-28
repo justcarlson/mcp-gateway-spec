@@ -16,37 +16,84 @@ export interface Waiver {
   used: number;
 }
 
-const REGEX_META = /[.+^${}()|[\]\\]/g;
-
-const globToRegExp = (pattern: string): RegExp => {
-  let out = "^";
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i] ?? "";
-    if (ch === "*") {
-      out += ".*";
-    } else if (ch === "?") {
-      out += ".";
-    } else if (ch === "[") {
-      let j = i + 1;
-      if (pattern[j] === "!" || pattern[j] === "^") j++;
-      if (pattern[j] === "]") j++;
-      while (j < pattern.length && pattern[j] !== "]") j++;
-      if (j >= pattern.length) {
-        out += "\\[";
-      } else {
-        let content = pattern.slice(i + 1, j);
-        if (content.startsWith("!")) content = `^${content.slice(1)}`;
-        out += `[${content}]`;
-        i = j;
-      }
+const matchCharClass = (
+  pat: ReadonlyArray<string>,
+  start: number,
+  ch: string,
+): { readonly matched: boolean; readonly next: number } | null => {
+  let j = start + 1;
+  const negate = pat[j] === "!";
+  if (negate) j++;
+  if (pat[j] === "]") j++;
+  while (j < pat.length && pat[j] !== "]") j++;
+  if (j >= pat.length) return null;
+  const contentStart = negate ? start + 2 : start + 1;
+  let hit = false;
+  for (let k = contentStart; k < j;) {
+    const lo = pat[k];
+    const dash = pat[k + 1];
+    const hi = pat[k + 2];
+    if (lo !== undefined && dash === "-" && hi !== undefined && k + 2 < j) {
+      if (lo <= hi && ch >= lo && ch <= hi) hit = true;
+      k += 3;
     } else {
-      out += ch.replace(REGEX_META, "\\$&");
+      if (lo === ch) hit = true;
+      k += 1;
     }
   }
-  return new RegExp(`${out}$`);
+  return { matched: negate ? !hit : hit, next: j + 1 };
 };
 
-export const fnmatchCase = (value: string, pattern: string): boolean => globToRegExp(pattern).test(value);
+export const fnmatchCase = (value: string, pattern: string): boolean => {
+  const val = Array.from(value);
+  const pat = Array.from(pattern);
+  let vi = 0;
+  let pi = 0;
+  let starPat = -1;
+  let starVal = 0;
+  while (vi < val.length) {
+    const p = pat[pi];
+    const v = val[vi] ?? "";
+    if (p === "*") {
+      starPat = pi++;
+      starVal = vi;
+    } else if (p === "?") {
+      pi++;
+      vi++;
+    } else if (p === "[") {
+      const cls = matchCharClass(pat, pi, v);
+      if (cls === null) {
+        if (v === "[") {
+          pi++;
+          vi++;
+        } else if (starPat !== -1) {
+          pi = starPat + 1;
+          vi = ++starVal;
+        } else {
+          return false;
+        }
+      } else if (cls.matched) {
+        pi = cls.next;
+        vi++;
+      } else if (starPat !== -1) {
+        pi = starPat + 1;
+        vi = ++starVal;
+      } else {
+        return false;
+      }
+    } else if (p === v) {
+      pi++;
+      vi++;
+    } else if (starPat !== -1) {
+      pi = starPat + 1;
+      vi = ++starVal;
+    } else {
+      return false;
+    }
+  }
+  while (pat[pi] === "*") pi++;
+  return pi === pat.length;
+};
 
 export const parseIsoDate = (value: string): Effect.Effect<string, InputError> => {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);

@@ -3,6 +3,7 @@ import { type Finding, makeFinding, pyRepr } from "./checks.mts";
 import {
   type Inventory,
   type Tool,
+  canonicalJson,
   isRecord,
   isReviewedReadOnly,
   toolAnnotations,
@@ -12,6 +13,8 @@ import {
   toolKind,
   toolRef,
 } from "./model.mts";
+
+export { canonicalJson };
 
 export const CHANGE_RULES: ReadonlySet<string> = new Set(["CHG-1", "CHG-2", "CHG-3", "CHG-4", "CHG-9"]);
 export const SYNC_RULES: ReadonlySet<string> = new Set(["EDGE-3"]);
@@ -35,21 +38,6 @@ const isSubset = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
 const equalSets = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && isSubset(a, b);
 
 const deepEqual = (a: unknown, b: unknown): boolean => canonicalJson(a) === canonicalJson(b);
-
-export const canonicalJson = (value: unknown): string => {
-  if (value === undefined) return "null";
-  if (value === null || Predicate.isBoolean(value) || Predicate.isNumber(value) || Predicate.isString(value)) {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(",")}]`;
-  }
-  if (isRecord(value)) {
-    const keys = Object.keys(value).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-};
 
 export const schemaBreaks = (oldSchema: unknown, newSchema: unknown, path = ""): Array<string> => {
   if (!isRecord(oldSchema) || !isRecord(newSchema)) return [];
@@ -169,7 +157,7 @@ export const diffChange = (
   for (const [name, tool] of before.entries()) {
     const cur = after.get(name);
     if (cur === undefined) {
-      const target = aliases[name];
+      const target = Object.hasOwn(aliases, name) ? aliases[name] : undefined;
       if (target === undefined) {
         out.push(makeFinding("CHG-1", `${pyRepr(name)} was removed with no alias`, { tool }));
       } else if (!after.has(target)) {
