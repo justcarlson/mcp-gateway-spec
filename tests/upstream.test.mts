@@ -66,53 +66,54 @@ const fakeGh = (
     GitHubService,
     GitHubService.of({
       hasToken: true,
-      request: (method, path, ro) => {
-        const b = isRecord(ro?.body) ? ro.body : undefined;
-        if (method === "GET" && path.includes("/issues?")) {
-          const p = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? "1");
-          return Effect.succeed(issues.slice((p - 1) * 100, p * 100));
-        }
-        if (method === "POST" && path === "/repos/o/r/issues" && b) {
-          const c: IssueRecord = {
-            number: next++,
-            title: str(b.title),
-            body: str(b.body),
-            state: "open",
-            labels: sArr(b.labels).map((name) => ({ name })),
-          };
-          issues.push(opts?.onPost ? opts.onPost(c) : c);
-          if (tp) {
-            tp = false;
-            return Effect.fail(new GitHubError({ message: "timeout after commit", ambiguous: true }));
+      request: (method, path, ro) =>
+        Effect.suspend(() => {
+          const b = isRecord(ro?.body) ? ro.body : undefined;
+          if (method === "GET" && path.includes("/issues?")) {
+            const p = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? "1");
+            return Effect.succeed(issues.slice((p - 1) * 100, p * 100));
           }
-          return Effect.succeed(c);
-        }
-        const m = /^\/repos\/o\/r\/issues\/(\d+)(?:\/(labels)(?:\/(.+))?)?$/.exec(path);
-        const i = m ? issues.findIndex((x) => x.number === Number(m[1])) : -1;
-        if (!m || i === -1) return Effect.fail(new GitHubError({ message: "404", status: 404 }));
-        const cur = issues[i]!;
-        if (method === "DELETE" && m[3]) {
-          if (!cur.labels.some((l) => l.name === m[3]))
-            return Effect.fail(new GitHubError({ message: "404", status: 404 }));
-          issues[i] = { ...cur, labels: cur.labels.filter((l) => l.name !== m[3]) };
-          return Effect.succeed({});
-        }
-        if (method === "PATCH" && b) {
-          issues[i] = { ...cur, body: str(b.body, cur.body), state: str(b.state, cur.state) };
-          return Effect.succeed(issues[i]!);
-        }
-        if (method === "POST" && m[2] && b) {
-          if (fl) {
-            fl = false;
-            return Effect.fail(new GitHubError({ message: "HTTP 500", status: 500, ambiguous: true }));
+          if (method === "POST" && path === "/repos/o/r/issues" && b) {
+            const c: IssueRecord = {
+              number: next++,
+              title: str(b.title),
+              body: str(b.body),
+              state: "open",
+              labels: sArr(b.labels).map((name) => ({ name })),
+            };
+            issues.push(opts?.onPost ? opts.onPost(c) : c);
+            if (tp) {
+              tp = false;
+              return Effect.fail(new GitHubError({ message: "timeout after commit", ambiguous: true }));
+            }
+            return Effect.succeed(c);
           }
-          const labels = [...cur.labels];
-          for (const name of sArr(b.labels)) if (!labels.some((l) => l.name === name)) labels.push({ name });
-          issues[i] = { ...cur, labels };
-          return Effect.succeed(labels);
-        }
-        return Effect.succeed([]);
-      },
+          const m = /^\/repos\/o\/r\/issues\/(\d+)(?:\/(labels)(?:\/(.+))?)?$/.exec(path);
+          const i = m ? issues.findIndex((x) => x.number === Number(m[1])) : -1;
+          if (!m || i === -1) return Effect.fail(new GitHubError({ message: "404", status: 404 }));
+          const cur = issues[i]!;
+          if (method === "DELETE" && m[3]) {
+            if (!cur.labels.some((l) => l.name === m[3]))
+              return Effect.fail(new GitHubError({ message: "404", status: 404 }));
+            issues[i] = { ...cur, labels: cur.labels.filter((l) => l.name !== m[3]) };
+            return Effect.succeed({});
+          }
+          if (method === "PATCH" && b) {
+            issues[i] = { ...cur, body: str(b.body, cur.body), state: str(b.state, cur.state) };
+            return Effect.succeed(issues[i]!);
+          }
+          if (method === "POST" && m[2] && b) {
+            if (fl) {
+              fl = false;
+              return Effect.fail(new GitHubError({ message: "HTTP 500", status: 500, ambiguous: true }));
+            }
+            const labels = [...cur.labels];
+            for (const name of sArr(b.labels)) if (!labels.some((l) => l.name === name)) labels.push({ name });
+            issues[i] = { ...cur, labels };
+            return Effect.succeed(labels);
+          }
+          return Effect.succeed([]);
+        }),
     }),
   );
   return { issues, layer };
