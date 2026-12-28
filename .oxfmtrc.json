@@ -1,0 +1,23 @@
+{
+  "printWidth": 120,
+  "ignorePatterns": [
+    "node_modules/",
+    "dist/",
+    ".proof/",
+    "conformance/",
+    "tests/fixtures/",
+    "templates/",
+    "profiles/",
+    "research/",
+    "docs/",
+    "scripts/oxlint-plugin-executor/",
+    "scripts/oxlint-plugin-executor.js",
+    "**/*.md",
+    "**/*.mdx",
+    "**/*.yaml",
+    "**/*.yml",
+    "upstream.json",
+    "upstream.schema.json",
+    "pnpm-lock.yaml"
+  ]
+}

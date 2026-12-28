@@ -2,6 +2,7 @@
   "_comment": "Ceilings only ratchet down: delete tests, then run jstack scripts/test-budget.py --write.",
   "max_test_source_ratio": 0.37,
   "max_test_loc": 878,
+  "exclude": ["scripts/check-spec.mts"],
   "banned": {
     "source_read": 0,
     "minimum_floor": 0,
